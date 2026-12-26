@@ -92,6 +92,7 @@ struct RoomView: View {
                 .clipped()
         }
         .preferredColorScheme(.dark)
+        .onAppear { music.start() }
         .onChange(of: store.message) { _, value in
             guard value != nil else { return }
             showMessage = true
@@ -101,7 +102,10 @@ struct RoomView: View {
     private func artwork(width w: CGFloat, height h: CGFloat, onTodoBook: @escaping () -> Void) -> some View {
         ZStack(alignment: .topLeading) {
             Image(nsImage: image).resizable().interpolation(.high).frame(width: w, height: h).accessibilityHidden(true)
-            RoomHotspot(title: "我的书架", subtitle: "拖入文件，让灵感入藏", hints: store.data.settings.hints) { actions.open(.files) }
+            RoomHotspot(title: "我的书架", subtitle: "点击选择文件，也可以拖入书架", hints: store.data.settings.hints) {
+                actions.open(.files)
+                actions.chooseFiles?()
+            }
                 .frame(width: w*0.263, height: h*0.57).position(x: w*0.265, y: h*0.385)
             ForEach(placedBooks, id: \.file.id) { item in
                 BookSpine(file: item.file, size: CGSize(width: item.slot.w*w, height: item.slot.h*h)) { store.open(item.file) }
@@ -239,10 +243,11 @@ struct PaperView: View {
                 Button(action: add) { Image(systemName: "plus") }.buttonStyle(.plain).help("添加待办").disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.font(.system(size: max(10, 11*scale), design: .serif))
             Rectangle().fill(Color.ink.opacity(0.3)).frame(height: 0.5)
-            HStack { Text("一件一件，慢慢完成。"); Spacer(minLength: 0); Button("翻开古书 ↗", action: onOpenBook).buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
+            HStack { Text("一件一件，慢慢完成。"); Spacer(minLength: 0); Button("打开羊皮纸 ↗", action: onOpenBook).buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
         }
         .padding(.horizontal, max(7, 10*scale)).padding(.vertical, max(8, 10*scale))
         .foregroundStyle(Color.ink).tint(Color.ink).environment(\.colorScheme, .light)
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: onOpenBook))
     }
     private func add() { if store.addTask(title) { title = "" } }
 }

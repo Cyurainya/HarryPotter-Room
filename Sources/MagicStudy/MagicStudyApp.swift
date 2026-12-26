@@ -64,7 +64,7 @@ final class DesktopWindow: NSWindow {
         let rect = test ? NSRect(x: 0,y: 0,width: 1440,height: 957) : screen.frame
         let style: NSWindow.StyleMask = preview ? [.titled,.closable,.miniaturizable,.resizable] : [.borderless]
         room = DesktopWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
-        room.title = "魔法书房"; room.identifier = .init("MagicStudyRoom")
+        room.title = "magic-room"; room.identifier = .init("MagicStudyRoom")
         room.backgroundColor = NSColor(calibratedRed: 0.12,green: 0.085,blue: 0.06,alpha: 1)
         room.isOpaque = true; room.hasShadow = preview; room.isReleasedWhenClosed = false
         room.acceptsMouseMovedEvents = true; room.delegate = self; room.appearance = NSAppearance(named: .darkAqua)
@@ -82,7 +82,7 @@ final class DesktopWindow: NSWindow {
         lowerRoom()
         if workspace == nil {
             let window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 960,height: 700), styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
-            window.title = "魔法书房"; window.identifier = .init("MagicStudyWorkspace")
+            window.title = "magic-room"; window.identifier = .init("MagicStudyWorkspace")
             window.titlebarAppearsTransparent = true; window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: .darkAqua); window.minSize = NSSize(width: 820,height: 600)
             window.contentView = NSHostingView(rootView: WorkspaceView(store: store,actions: actions)); window.center()
@@ -126,26 +126,26 @@ final class DesktopWindow: NSWindow {
         }
     }
     @objc private func exportRecords() {
-        let panel = NSSavePanel(); panel.title = "导出专注手记"; panel.nameFieldStringValue = "魔法书房-专注手记.json"; panel.allowedContentTypes = [.json]
+        let panel = NSSavePanel(); panel.title = "导出专注手记"; panel.nameFieldStringValue = "magic-room-专注手记.json"; panel.allowedContentTypes = [.json]
         if let workspace,workspace.isVisible {
             panel.beginSheetModal(for: workspace) { [weak self] response in if response == .OK,let url = panel.url { self?.store.export(to: url) } }
         } else { panel.begin { [weak self] response in if response == .OK,let url = panel.url { self?.store.export(to: url) } } }
     }
     private func installStatus() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "sparkles",accessibilityDescription: "魔法书房")
-        item.button?.imagePosition = .imageLeading; item.button?.toolTip = "魔法书房 · 进入桌面书房"
+        item.button?.image = NSImage(systemSymbolName: "sparkles",accessibilityDescription: "magic-room")
+        item.button?.imagePosition = .imageLeading; item.button?.toolTip = "magic-room · 进入桌面书房"
         let menu = NSMenu(); menu.delegate = self; item.menu = menu; status = item; rebuildMenu()
     }
     func menuWillOpen(_ menu: NSMenu) { rebuildMenu() }
     private func rebuildMenu() {
         guard let menu = status?.menu else { return }; menu.removeAllItems()
-        let title = NSMenuItem(title: "魔法书房",action: nil,keyEquivalent: ""); title.isEnabled = false; menu.addItem(title)
+        let title = NSMenuItem(title: "magic-room",action: nil,keyEquivalent: ""); title.isEnabled = false; menu.addItem(title)
         if let session = store.data.session { let row = NSMenuItem(title: "\(session.isPaused ? "已暂停" : "专注中") · \(session.remaining().timerText) · \(session.title)",action: nil,keyEquivalent: ""); row.isEnabled = false; menu.addItem(row) }
         menu.addItem(.separator()); add("进入书房",#selector(enterRoom),"0",menu); add("回到桌面",#selector(returnDesktop),"",menu)
         menu.addItem(.separator()); add("文件入架…",#selector(menuImport),"o",menu); add("羊皮纸待办…",#selector(menuTasks),"1",menu)
         add("沙漏专注…",#selector(menuFocus),"2",menu); add("专注手记…",#selector(menuRecords),"3",menu)
-        menu.addItem(.separator()); add("书房设置…",#selector(menuSettings),",",menu); add("退出魔法书房",#selector(quit),"q",menu)
+        menu.addItem(.separator()); add("书房设置…",#selector(menuSettings),",",menu); add("退出magic-room",#selector(quit),"q",menu)
     }
     private func add(_ title: String,_ selector: Selector,_ key: String,_ menu: NSMenu) { let item = NSMenuItem(title: title,action: selector,keyEquivalent: key); item.target = self; menu.addItem(item) }
     private func updateStatus() { status?.button?.title = store.data.session.map { " "+$0.remaining(at: store.now).timerText } ?? "" }
@@ -157,7 +157,7 @@ final class DesktopWindow: NSWindow {
     @objc private func quit() { NSApp.terminate(nil) }
     private func installMainMenu() {
         let menu = NSMenu(),app = NSMenuItem(),appMenu = NSMenu(); app.submenu = appMenu
-        add("书房设置…",#selector(menuSettings),",",appMenu); appMenu.addItem(.separator()); add("退出魔法书房",#selector(quit),"q",appMenu); menu.addItem(app)
+        add("书房设置…",#selector(menuSettings),",",appMenu); appMenu.addItem(.separator()); add("退出magic-room",#selector(quit),"q",appMenu); menu.addItem(app)
         let edit = NSMenuItem(); edit.title = "编辑"; let editMenu = NSMenu(title: "编辑"); edit.submenu = editMenu
         for (title,selector,key) in [("撤销","undo:","z"),("剪切","cut:","x"),("拷贝","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             editMenu.addItem(NSMenuItem(title: title,action: NSSelectorFromString(selector),keyEquivalent: key))
