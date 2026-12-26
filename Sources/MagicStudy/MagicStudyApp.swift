@@ -26,7 +26,9 @@ final class DesktopWindow: NSWindow {
     private var preview = false
     private var snapshot: String?
     private var alertVisible = false
-    private var desktopLevel: NSWindow.Level { .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow))-1) }
+    // Sit just above Finder's desktop icon layer so the room remains interactive
+    // for clicks and file drags, while ordinary application windows stay above it.
+    private var desktopLevel: NSWindow.Level { .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow))) }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = ProcessInfo.processInfo.arguments
         preview = arguments.contains("--preview")

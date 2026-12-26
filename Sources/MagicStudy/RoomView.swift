@@ -52,55 +52,44 @@ struct RoomView: View {
     var bottomInset: CGFloat = 12
     @State private var targeted = false
     @State private var showMessage = false
+    @State private var showTodoBook = false
+    @StateObject private var music = WizardMusic()
     private let image = NSImage(contentsOf: RoomAssets.bundle.url(forResource: "room-final", withExtension: "png")!)!
     var body: some View {
         GeometryReader { geometry in
-            let w = min(geometry.size.width, geometry.size.height*2528/1680)
-            let h = w*1680/2528
+            // Cover the whole window so a display with a different aspect ratio
+            // never exposes the wood-colored fallback at either side.
+            let scale = max(geometry.size.width / 2528, geometry.size.height / 1680)
+            let w = 2528 * scale
+            let h = 1680 * scale
             ZStack {
                 Color.wood
-                artwork(width: w, height: h)
-                VStack {
-                    HStack(alignment: .top) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "sparkles").font(.system(size: 24, weight: .ultraLight)).foregroundStyle(Color.gold)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("魔法书房").font(.system(size: 19, design: .serif)).tracking(3)
-                                Text(store.now.formatted(Date.FormatStyle.dateTime.month(.wide).day().weekday(.wide).locale(Locale(identifier: "zh_CN")))).font(.system(size: 10)).opacity(0.85)
-                            }
-                        }
-                        Spacer()
-                        if store.importing { ProgressView().controlSize(.small); Text("正在入架…").font(.caption) }
-                        if desktop && actions.editingDesktop { Button("回到桌面", systemImage: "arrow.down.right.and.arrow.up.left") { actions.leaveRoom?() }.buttonStyle(.bordered) }
-                        Button { actions.open(.settings) } label: { Image(systemName: "slider.horizontal.3").padding(7) }.buttonStyle(.plain).help("书房设置")
-                    }
-                    Spacer()
-                    if let record = store.completion { completionBanner(record).padding(.bottom, 12) }
-                    if showMessage, let message = store.message {
-                        Text(message).font(.system(size: 12)).padding(.horizontal, 20).padding(.vertical, 12)
-                            .background(Color.wood.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.gold.opacity(0.45)))
-                            .padding(.bottom, 12)
-                    }
-                    HStack {
-                        Text("今夜，给自己一点安静的时间。").font(.system(size: 11, design: .serif)).tracking(1)
-                        Spacer()
-                        HStack(spacing: 20) {
-                            shortcut("文件入架", "books.vertical", .files)
-                            shortcut("写下待办", "square.and.pencil", .tasks)
-                            shortcut("开始专注", "hourglass", .focus)
-                            shortcut("专注手记", "book.closed", .records)
-                        }
-                        Spacer()
-                        Button { store.settings { $0.hints.toggle() } } label: { Image(systemName: "questionmark.circle") }.buttonStyle(.plain).help("显示或隐藏互动位置")
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 13)
-                    .background(Color.wood.opacity(0.86), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.gold.opacity(0.18)))
+                artwork(width: w, height: h, onTodoBook: { withAnimation(.easeInOut(duration: 0.3)) { showTodoBook = true } })
+                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                if let record = store.completion {
+                    completionBanner(record)
+                        .position(x: geometry.size.width / 2, y: geometry.size.height * 0.82)
                 }
-                .padding(.horizontal, 26).padding(.top, topInset+14).padding(.bottom, bottomInset+10)
-                .foregroundStyle(Color.cream).shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                if showMessage, let message = store.message {
+                    Text(message).font(.system(size: 12)).padding(.horizontal, 20).padding(.vertical, 12)
+                        .background(Color.wood.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.gold.opacity(0.45)))
+                        .position(x: geometry.size.width / 2, y: geometry.size.height * 0.90)
+                }
+                if showTodoBook {
+                    TodoBookView(store: store) {
+                        withAnimation(.easeInOut(duration: 0.25)) { showTodoBook = false }
+                    }
+                    .frame(width: min(980, geometry.size.width * 0.82), height: min(690, geometry.size.height * 0.78))
+                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                    .zIndex(20)
+                }
+                CursorArea(enabled: store.data.settings.wand)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .allowsHitTesting(false)
+                    .zIndex(30)
             }.frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
         }
         .preferredColorScheme(.dark)
         .onChange(of: store.message) { _, value in
@@ -109,10 +98,9 @@ struct RoomView: View {
             Task { try? await Task.sleep(for: .seconds(5)); if store.message == value { showMessage = false; store.message = nil } }
         }
     }
-    private func artwork(width w: CGFloat, height h: CGFloat) -> some View {
+    private func artwork(width w: CGFloat, height h: CGFloat, onTodoBook: @escaping () -> Void) -> some View {
         ZStack(alignment: .topLeading) {
             Image(nsImage: image).resizable().interpolation(.high).frame(width: w, height: h).accessibilityHidden(true)
-            CursorArea(enabled: store.data.settings.wand).frame(width: w, height: h).allowsHitTesting(false)
             RoomHotspot(title: "我的书架", subtitle: "拖入文件，让灵感入藏", hints: store.data.settings.hints) { actions.open(.files) }
                 .frame(width: w*0.263, height: h*0.57).position(x: w*0.265, y: h*0.385)
             ForEach(placedBooks, id: \.file.id) { item in
@@ -121,12 +109,24 @@ struct RoomView: View {
                     .onDrag { NSItemProvider(contentsOf: store.url(for: item.file)) ?? NSItemProvider() }
                     .position(x: (item.slot.x+item.slot.w/2)*w, y: (item.slot.y+item.slot.h/2)*h)
             }
-            PaperView(store: store, actions: actions, scale: w/1440)
+            PaperView(store: store, actions: actions, scale: w/1440, onOpenBook: onTodoBook)
                 .frame(width: w*0.160, height: h*0.151).rotationEffect(.degrees(-3)).position(x: w*0.801, y: h*0.237)
             RoomHotspot(title: "翻转沙漏", subtitle: "给眼前的事，一段专注的时间", hints: store.data.settings.hints) { actions.open(.focus) }
                 .frame(width: w*0.072, height: h*0.214).position(x: w*0.352, y: h*0.661)
             RoomHotspot(title: "专注手记", subtitle: "每一段投入，都有迹可循", hints: store.data.settings.hints) { actions.open(.records) }
                 .frame(width: w*0.23, height: h*0.067).position(x: w*0.510, y: h*0.752)
+            RoomHotspot(title: "播放魔法纯音乐", subtitle: music.isPlaying ? "正在播放 · 再点一次暂停" : "点击竖琴开始播放", hints: store.data.settings.hints) { music.toggle() }
+                .frame(width: w*0.13, height: h*0.32).position(x: w*0.905, y: h*0.62)
+            if music.isPlaying {
+                Label("魔法纯音乐", systemImage: "music.note")
+                    .font(.system(size: max(11, 13*w/1440), design: .serif))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .foregroundStyle(Color.cream)
+                    .background(Color.wood.opacity(0.88), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.gold.opacity(0.45)))
+                    .position(x: w*0.86, y: h*0.40)
+                    .allowsHitTesting(false)
+            }
             if let session = store.data.session {
                 RoomTimer(store: store, session: session).frame(width: 205).position(x: w*0.477, y: h*0.61)
             }
@@ -136,12 +136,15 @@ struct RoomView: View {
             }
         }
         .frame(width: w, height: h)
-        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $targeted) { providers, location in
-            guard location.x >= w*0.13, location.x <= w*0.398, location.y >= h*0.09, location.y <= h*0.66 else {
-                store.message = "把文件拖到左侧书架，或使用底部的「文件入架」。"; return false
-            }
+        .onDrop(of: [UTType.fileURL.identifier, UTType.url.identifier, UTType.item.identifier], isTargeted: $targeted) { providers, location in
             let y = location.y/h
-            let shelf = y < 0.21 ? 0 : y < 0.32 ? 1 : y < 0.44 ? 2 : y < 0.55 ? 3 : 4
+            let shelf: Int
+            if location.x >= w*0.10 && location.x <= w*0.43 {
+                shelf = y < 0.21 ? 0 : y < 0.32 ? 1 : y < 0.44 ? 2 : y < 0.55 ? 3 : 4
+            } else {
+                shelf = 1
+                store.message = "文件已收到，会放在书架第二层。"
+            }
             Task { let urls = await DropFiles.urls(providers); await store.importFiles(urls, shelf: shelf) }
             return true
         }
@@ -162,9 +165,6 @@ struct RoomView: View {
         Menu("移动到书架") { ForEach(0..<5) { i in Button("第 \(i+1) 层") { store.move(file, shelf: i) } } }
         Divider()
         Button("整理藏书…") { actions.open(.files) }
-    }
-    private func shortcut(_ text: String, _ symbol: String, _ section: RoomSection) -> some View {
-        Button { actions.open(section) } label: { Label(text, systemImage: symbol).font(.system(size: 12)) }.buttonStyle(.plain)
     }
     private func completionBanner(_ record: FocusRecord) -> some View {
         HStack(spacing: 15) {
@@ -210,11 +210,12 @@ struct PaperView: View {
     @ObservedObject var store: StudyStore
     @ObservedObject var actions: RoomActions
     let scale: CGFloat
+    var onOpenBook: () -> Void
     @State private var title = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Button { actions.open(.tasks) } label: { Text("今日待办").font(.system(size: max(13, 17*scale), weight: .semibold, design: .serif)).tracking(2) }.buttonStyle(.plain)
+                Button(action: onOpenBook) { Text("今日待办").font(.system(size: max(13, 17*scale), weight: .semibold, design: .serif)).tracking(2) }.buttonStyle(.plain)
                 Spacer()
                 Text("\(store.data.tasks.filter(\.isDone).count) / \(store.data.tasks.count)").font(.system(size: 10)).monospacedDigit()
             }
@@ -238,28 +239,197 @@ struct PaperView: View {
                 Button(action: add) { Image(systemName: "plus") }.buttonStyle(.plain).help("添加待办").disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.font(.system(size: max(10, 11*scale), design: .serif))
             Rectangle().fill(Color.ink.opacity(0.3)).frame(height: 0.5)
-            HStack { Text("一件一件，慢慢完成。"); Spacer(minLength: 0); Button("全部待办 ↗") { actions.open(.tasks) }.buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
+            HStack { Text("一件一件，慢慢完成。"); Spacer(minLength: 0); Button("翻开古书 ↗", action: onOpenBook).buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
         }
         .padding(.horizontal, max(7, 10*scale)).padding(.vertical, max(8, 10*scale))
         .foregroundStyle(Color.ink).tint(Color.ink).environment(\.colorScheme, .light)
     }
     private func add() { if store.addTask(title) { title = "" } }
 }
+
+struct TodoBookView: View {
+    @ObservedObject var store: StudyStore
+    var onClose: () -> Void
+    @State private var title = ""
+    @State private var opened = false
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color.black.opacity(0.40).ignoresSafeArea().onTapGesture(perform: onClose)
+                parchmentScroll
+                .padding(12)
+                .frame(width: min(980, geometry.size.width * 0.82), height: min(690, geometry.size.height * 0.78))
+                .scaleEffect(x: 1, y: opened ? 1 : 0.075, anchor: .top)
+                .rotation3DEffect(.degrees(opened ? 0 : -5), axis: (x: 1, y: 0, z: 0), anchor: .top)
+                .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .onAppear {
+            SoundEffects.shared.playParchmentOpening()
+            withAnimation(.spring(response: 0.68, dampingFraction: 0.84).delay(0.05)) { opened = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { inputFocused = true }
+        }
+    }
+
+    private var parchmentScroll: some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                parchmentContent
+                parchmentRoll
+            }
+            parchmentRoll
+                .offset(y: -11)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(red: 0.88, green: 0.76, blue: 0.53))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.gold.opacity(0.7), lineWidth: 1.2))
+    }
+
+    private var parchmentContent: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("羊皮纸待办", systemImage: "scroll.fill")
+                    .font(.system(size: 18, weight: .semibold, design: .serif))
+                Spacer()
+                Button("卷起羊皮纸", action: onClose).buttonStyle(.plain)
+            }
+            .padding(.horizontal, 26).padding(.vertical, 20)
+
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 13) {
+                    Text("待办目录").font(.system(size: 21, weight: .semibold, design: .serif))
+                    Text("把今天要完成的事写在羊皮纸上。")
+                        .font(.system(size: 12, design: .serif)).opacity(0.72)
+                    Divider().overlay(Color.ink.opacity(0.25))
+                    if store.data.tasks.isEmpty {
+                        Text("这一页还没有字迹。")
+                            .font(.system(size: 14, design: .serif)).opacity(0.65).padding(.top, 22)
+                    } else {
+                        ForEach(store.orderedTasks) { task in
+                            HStack(spacing: 10) {
+                                Button { store.toggleTask(task.id) } label: {
+                                    Image(systemName: task.isDone ? "checkmark.square.fill" : "square")
+                                }.buttonStyle(.plain)
+                                Text(task.title).strikethrough(task.isDone).lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                            .font(.system(size: 14, design: .serif))
+                            .foregroundStyle(task.isDone ? Color.ink.opacity(0.52) : Color.ink)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Text("已完成 \(store.data.tasks.filter(\.isDone).count) / \(store.data.tasks.count)")
+                        .font(.system(size: 11, design: .serif)).opacity(0.62)
+                }
+                .padding(28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                Rectangle().fill(Color.ink.opacity(0.28)).frame(width: 1)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("写下新的任务").font(.system(size: 21, weight: .semibold, design: .serif))
+                    Text("用一句话记下它，按回车或点击羽毛笔。")
+                        .font(.system(size: 12, design: .serif)).opacity(0.72)
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color(red: 0.96, green: 0.89, blue: 0.72).opacity(0.78))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ink.opacity(0.28)))
+                        TextField("在这里写下今天要完成的事…", text: $title, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 16, design: .serif))
+                            .foregroundStyle(Color.ink)
+                            .focused($inputFocused)
+                            .onSubmit(add)
+                            .padding(15)
+                    }.frame(height: 118)
+                    HStack {
+                        Spacer()
+                        Button(action: add) {
+                            Label("写入羊皮纸", systemImage: "pencil.tip")
+                                .font(.system(size: 13, weight: .semibold, design: .serif))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.34, green: 0.18, blue: 0.08))
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Spacer(minLength: 0)
+                    Text("每一件小事，都会在这张羊皮纸上留下记录。")
+                        .font(.system(size: 12, design: .serif)).italic().opacity(0.72)
+                }
+                .padding(28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .foregroundStyle(Color.ink)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(red: 0.92, green: 0.82, blue: 0.62),
+                    Color(red: 0.97, green: 0.89, blue: 0.72),
+                    Color(red: 0.88, green: 0.75, blue: 0.51)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+    }
+
+    private var parchmentRoll: some View {
+        RoundedRectangle(cornerRadius: 11)
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.30, green: 0.16, blue: 0.07),
+                        Color(red: 0.69, green: 0.45, blue: 0.20),
+                        Color(red: 0.39, green: 0.21, blue: 0.09)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .frame(height: 25)
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.gold.opacity(0.72), lineWidth: 1))
+            .padding(.horizontal, 14)
+            .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+    }
+
+    private func add() {
+        if store.addTask(title) {
+            title = ""
+            inputFocused = true
+        }
+    }
+}
+
 struct BookSpine: View {
     let file: LibraryFile, size: CGSize
     var action: () -> Void
     @State private var hovered = false
     var body: some View {
         Button(action: action) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 2).fill(LinearGradient(colors: [color.opacity(0.6),color,color.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
-                HStack { Color.black.opacity(0.25).frame(width: 2); Spacer(minLength: 0); Color.gold.opacity(0.25).frame(width: 1) }
-                VStack { Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1); Spacer(); Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1) }.padding(.vertical, 6)
-                Text(file.name).font(.system(size: min(11, size.width*0.65), weight: .medium, design: .serif)).foregroundStyle(Color.cream)
-                    .lineLimit(1).truncationMode(.middle).frame(width: max(16,size.height-19), height: max(10,size.width-2)).rotationEffect(.degrees(-90))
-            }.frame(width: size.width, height: size.height)
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.gold.opacity(0.4), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.65), radius: 2, x: 3, y: 3).offset(y: hovered ? -7 : 0)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(LinearGradient(colors: [color.opacity(0.65),color,color.opacity(0.8)],startPoint: .leading,endPoint: .trailing))
+                .frame(width: size.width,height: size.height)
+                .overlay {
+                    VStack { Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1); Spacer(); Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1) }.padding(.vertical,6)
+                }
+                .overlay {
+                    Text(file.name).font(.system(size: min(11,size.width*0.65),weight: .medium,design: .serif)).foregroundStyle(Color.cream)
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(width: max(16,size.height-19),height: max(10,size.width-2))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: size.width,height: size.height)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.gold.opacity(0.4),lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.65),radius: 2,x: 3,y: 3).offset(y: hovered ? -7 : 0)
         }.buttonStyle(.plain).onHover { hovered = $0 }.help(file.name).accessibilityLabel("打开文件 \(file.name)")
     }
     private var color: Color {
@@ -297,14 +467,26 @@ enum DropFiles {
     static func urls(_ providers: [NSItemProvider]) async -> [URL] {
         var result: [URL] = []
         for provider in providers {
-            let url: URL? = await withCheckedContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    if let data = item as? Data { continuation.resume(returning: URL(dataRepresentation: data, relativeTo: nil)) }
-                    else if let url = item as? URL { continuation.resume(returning: url) }
-                    else { continuation.resume(returning: nil) }
+            for type in [UTType.fileURL.identifier, UTType.url.identifier] where provider.hasItemConformingToTypeIdentifier(type) {
+                let item: NSSecureCoding? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: type, options: nil) { value, _ in
+                        continuation.resume(returning: value as? NSSecureCoding)
+                    }
                 }
+                let url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let value = item as? URL {
+                    url = value
+                } else if let value = item as? NSURL {
+                    url = value as URL
+                } else if let value = item as? NSString {
+                    url = URL(string: value as String)
+                } else {
+                    url = nil
+                }
+                if let url, url.isFileURL { result.append(url); break }
             }
-            if let url, url.isFileURL { result.append(url) }
         }
         return result
     }

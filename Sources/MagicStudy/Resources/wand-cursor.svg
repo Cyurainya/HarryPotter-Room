@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="wood" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#3c160b"/>
+      <stop offset="0.45" stop-color="#9b5526"/>
+      <stop offset="1" stop-color="#d49b4d"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="1.2" dy="1.8" stdDeviation="1.4" flood-color="#000" flood-opacity="0.8"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 55 L48 16" stroke="#24100a" stroke-width="9"/>
+    <path d="M9 55 L48 16" stroke="url(#wood)" stroke-width="6"/>
+    <path d="M16 49 L21 52 M21 44 L27 47 M28 37 L34 40" stroke="#e6b767" stroke-width="1.5" opacity=".7"/>
+    <path d="M43 21 L49 15 L52 19 L46 25 Z" fill="#e3b95d" stroke="#6d3a17" stroke-width="1.5"/>
+    <path d="M50 14 L55 9 M52 19 L59 18 M47 12 L46 5" stroke="#ffe4a5" stroke-width="2.4"/>
+    <circle cx="56" cy="8" r="2" fill="#fff4c6" stroke="none"/>
+  </g>
+</svg>
