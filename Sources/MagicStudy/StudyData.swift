@@ -16,6 +16,9 @@ struct Todo: Identifiable, Codable, Equatable, Sendable {
     var createdAt = Date()
     var completedAt: Date?
     var fileID: UUID?
+    var scheduledFor: Date?
+    var previousDays: [Date]?
+    var day: Date { Calendar.current.startOfDay(for: scheduledFor ?? createdAt) }
 }
 struct FocusSession: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
@@ -28,6 +31,10 @@ struct FocusSession: Identifiable, Codable, Equatable, Sendable {
     var isPaused: Bool { deadline == nil }
     func remaining(at date: Date = Date()) -> TimeInterval {
         max(0, deadline.map { $0.timeIntervalSince(date) } ?? pausedRemaining ?? 0)
+    }
+    func sandFraction(at date: Date) -> Double {
+        guard planned > 0 else { return 0 }
+        return min(1, max(0, remaining(at: date) / planned))
     }
     mutating func togglePause(at date: Date) {
         if let deadline {
@@ -70,5 +77,20 @@ extension TimeInterval {
     var durationText: String {
         let seconds = max(0, Int(self))
         return seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分 \(seconds % 60) 秒"
+    }
+}
+
+struct HearthFile: Identifiable {
+    let url: URL
+    let name: String
+    let bookID: UUID?
+    let identity: Data
+    var id: URL { url }
+
+    static func identity(of url: URL) throws -> Data {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileResourceIdentifierKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let key = info.fileResourceIdentifier else { throw CocoaError(.fileReadUnsupportedScheme) }
+        return try NSKeyedArchiver.archivedData(withRootObject: key, requiringSecureCoding: false)
     }
 }

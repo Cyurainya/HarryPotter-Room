@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import AppKit
 import UniformTypeIdentifiers
 
@@ -9,52 +10,57 @@ extension Color {
     static let wood = Color(red: 0.12, green: 0.085, blue: 0.06)
 }
 enum RoomSection: String, CaseIterable, Identifiable, Hashable {
-    case files = "我的书架", tasks = "羊皮纸待办", focus = "沙漏专注", records = "专注手记", settings = "书房设置"
+    case files = "我的书架", tasks = "羊皮纸待办", records = "专注手记", settings = "书房设置"
     var id: String { rawValue }
     var symbol: String {
-        switch self { case .files: return "books.vertical"; case .tasks: return "checklist"; case .focus: return "hourglass"; case .records: return "book.closed"; case .settings: return "slider.horizontal.3" }
+        switch self { case .files: return "books.vertical"; case .tasks: return "checklist"; case .records: return "book.closed"; case .settings: return "slider.horizontal.3" }
     }
 }
 @MainActor final class RoomActions: ObservableObject {
     @Published var section = RoomSection.files
-    @Published var taskID: UUID?
     @Published var fileID: UUID?
     @Published var editingDesktop = false
+    @Published var fireFiles: [HearthFile] = []
+    @Published var overFire = false
+    @Published var targetShelf: Int?
+    var pasteFiles: (([URL]) -> Void)?
+    weak var wand: WandCursorView?
     var showWorkspace: (() -> Void)?
     var enterRoom: (() -> Void)?
     var leaveRoom: (() -> Void)?
-    var chooseFiles: (() -> Void)?
     var exportRecords: (() -> Void)?
-    func open(_ section: RoomSection, task: UUID? = nil, file: UUID? = nil) {
-        self.section = section; taskID = task; fileID = file; showWorkspace?()
+    func open(_ section: RoomSection, file: UUID? = nil) {
+        self.section = section; fileID = file; showWorkspace?()
     }
 }
-struct ShelfSlot {
-    let x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, shelf: Int
-    static let all: [ShelfSlot] = {
-        let spans: [(CGFloat,CGFloat,CGFloat,CGFloat,Int,CGFloat,Int)] = [
-            (13.5,10.5,12.0,7.0,10,0.08,0),(31.8,13.0,6.7,7.4,6,0.07,0),
-            (13.5,23.0,16.8,7.2,14,0.035,1),(34.8,24.0,3.8,7.3,3,0.025,1),
-            (13.5,34.7,5.2,7.3,4,0.01,2),(23.8,34.9,4.9,7.3,4,0,2),(34.5,35.1,4.0,7.2,3,0,2),
-            (13.5,45.2,18.6,8.2,16,-0.02,3),(35.2,45.0,3.3,8.1,3,0,3),
-            (13.5,57.0,9.9,8.0,8,-0.02,4),(26.0,56.7,6.0,7.5,5,-0.02,4)]
-        return spans.flatMap { x,y,w,h,n,slope,shelf in
-            (0..<n).map { i in ShelfSlot(x: (x+CGFloat(i)*w/CGFloat(n))/100, y: (y+CGFloat(i)*w/CGFloat(n)*slope)/100, w: (w/CGFloat(n)-0.08)/100, h: h/100, shelf: shelf) }
-        }
-    }()
-}
-
 struct RoomView: View {
     @ObservedObject var store: StudyStore
     @ObservedObject var actions: RoomActions
     var desktop = true
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 12
-    @State private var targeted = false
+    @State private var inscription: SpellInscription?
+    @GestureState private var draggedBook: (id: UUID, position: CGPoint, delta: CGSize)?
+    @State private var burnedAt: Date?
+    @State private var circleCount = 0
+    @State private var page: RoomPage? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--snapshot") else { return nil }
+        if args.contains("manual") { return .manual }
+        if args.contains("telescope") { return .telescope }
+        return nil
+    }()
+    @State private var thunder: Date?
+    @State private var levitation: Date?
+    @State private var shower: Date?
+    @AppStorage("room.nightSky") private var sky = NightSky.clear
     @State private var showMessage = false
-    @State private var showTodoBook = false
+    @State private var showTodoBook = ProcessInfo.processInfo.arguments.contains("--snapshot") && ProcessInfo.processInfo.arguments.contains("parchment")
+    @State private var shelfPages: [Int: Int] = [:]
     @StateObject private var music = WizardMusic()
-    private let image = NSImage(contentsOf: RoomAssets.bundle.url(forResource: "room-final", withExtension: "png")!)!
+    @StateObject private var desktopFiles = DesktopFiles()
+    private static let todoBoard = NSImage(contentsOf: RoomAssets.bundle.url(forResource: "todo-board", withExtension: "png", subdirectory: "Resources")!)!
+    private let image = RoomBackdrop.illustration
     var body: some View {
         GeometryReader { geometry in
             // Cover the whole window so a display with a different aspect ratio
@@ -64,139 +70,349 @@ struct RoomView: View {
             let h = 1680 * scale
             ZStack {
                 Color.wood
-                artwork(width: w, height: h, onTodoBook: { withAnimation(.easeInOut(duration: 0.3)) { showTodoBook = true } })
+                artwork(width: w, height: h, onTodoBook: { actions.enterRoom?(); withAnimation(.easeOut(duration: 0.22)) { showTodoBook = true } })
                     .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                if let record = store.completion {
-                    completionBanner(record)
-                        .position(x: geometry.size.width / 2, y: geometry.size.height * 0.82)
+                    .allowsHitTesting(!showTodoBook)
+                if desktop {
+                    // Reserve the harp below the scroll view, even when the desktop is full.
+                    let shelfHeight = max(108, geometry.size.height/2 - h*0.10 - topInset - 16)
+                    DesktopFilesView(urls: desktopFiles.urls)
+                        .frame(width: 108, height: shelfHeight)
+                        .position(x: geometry.size.width - 58, y: topInset + 8 + shelfHeight/2)
                 }
-                if showMessage, let message = store.message {
+                if !showTodoBook, let record = store.completion {
+                    owlPost(record, size: geometry.size, scale: scale).id(record.id)
+                }
+                if !showTodoBook, showMessage, let message = store.message {
                     Text(message).font(.system(size: 12)).padding(.horizontal, 20).padding(.vertical, 12)
                         .background(Color.wood.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
                         .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.gold.opacity(0.45)))
                         .position(x: geometry.size.width / 2, y: geometry.size.height * 0.90)
                 }
+                if let page {
+                    RoomReader(page:page, close:{ self.page = nil }, records:{
+                        self.page = nil
+                        actions.open(.records)
+                    }).zIndex(19)
+                }
                 if showTodoBook {
+                    // Visible paper occupies x 339...1107, y 260...766 in the transparent PNG.
+                    let paperScale = min(1, geometry.size.width * 0.92 / 769, geometry.size.height * 0.88 / 507)
+                    Color.black.opacity(0.56).contentShape(Rectangle())
+                        .onTapGesture { withAnimation { showTodoBook = false } }
                     TodoBookView(store: store) {
                         withAnimation(.easeInOut(duration: 0.25)) { showTodoBook = false }
                     }
-                    .frame(width: min(980, geometry.size.width * 0.82), height: min(690, geometry.size.height * 0.78))
-                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                    .frame(width: 620 * paperScale, height: 390 * paperScale)
+                    .frame(width: 769 * paperScale, height: 507 * paperScale)
+                    .background {
+                        Image(nsImage: Self.todoBoard).resizable().interpolation(.high)
+                            .frame(width: 1444 * paperScale, height: 960 * paperScale)
+                            .offset(x: -1.5 * paperScale, y: -33.5 * paperScale)
+                            .shadow(color: .black.opacity(0.7), radius: 22, y: 10)
+                            .allowsHitTesting(false)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     .zIndex(20)
                 }
-                CursorArea(enabled: store.data.settings.wand)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .allowsHitTesting(false)
-                    .zIndex(30)
+                if !actions.fireFiles.isEmpty {
+                    Color.black.opacity(0.56).onTapGesture { actions.fireFiles = [] }.zIndex(40)
+                    HearthConfirmation(files: actions.fireFiles, paper: Self.todoBoard,
+                                       cancel: { actions.fireFiles = [] }, confirm: burn)
+                        .zIndex(41)
+                }
+                if let inscription, !showTodoBook {
+                    SpellLettering(spell: inscription)
+                        .id(inscription.id)
+                        .position(x: geometry.size.width/2, y: geometry.size.height*0.28)
+                        .allowsHitTesting(false)
+                        .task {
+                            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
+                            if self.inscription?.id == inscription.id { self.inscription = nil }
+                        }
+                }
             }.frame(width: geometry.size.width, height: geometry.size.height)
                 .clipped()
         }
+        .overlay(alignment: .bottom) {
+            InlineFileError(store: store)
+        }
         .preferredColorScheme(.dark)
-        .onAppear { music.start() }
+        .onAppear {
+            if desktop {
+                desktopFiles.start()
+                actions.pasteFiles = { [weak desktopFiles, weak store] urls in
+                    guard let desktopFiles, let store else { return }
+                    desktopFiles.paste(urls, store: store)
+                }
+            }
+        }
+        .onChange(of: store.data.settings.wand, initial: true) { _, enabled in
+            actions.wand?.enabled = enabled
+        }
+        .onChange(of: page != nil || showTodoBook || !actions.fireFiles.isEmpty, initial: true) { _, open in
+            if open { inscription = nil }
+            actions.wand?.castSpell = open ? nil : performSpell
+        }
+        .onChange(of: store.importing) { _, importing in
+            if !importing, desktop { desktopFiles.refresh() }
+        }
         .onChange(of: store.message) { _, value in
             guard value != nil else { return }
             showMessage = true
             Task { try? await Task.sleep(for: .seconds(5)); if store.message == value { showMessage = false; store.message = nil } }
         }
     }
+    private func burn() {
+        let files = actions.fireFiles
+        actions.fireFiles = []
+        let count = store.trashConfirmed(files)
+        guard count > 0 else { return }
+        desktopFiles.refresh()
+        let start = Date()
+        burnedAt = start
+        announce("已移入废纸篓 · \(count) 件")
+        Task {
+            try? await Task.sleep(for: .seconds(1.7))
+            if burnedAt == start { burnedAt = nil }
+        }
+    }
+
+    private func announce(_ text: String) {
+        inscription = SpellInscription(text: text)
+    }
+
+    private func performSpell(_ spell: WandSpell?) {
+        switch spell {
+        case nil: announce("未识别 · 点击桌上的魔法手册查看手势")
+        case .lightning:
+            thunder = Date()
+            if store.data.settings.sound { SoundEffects.shared.playThunder() }
+            announce("雷霆咒")
+        case .infinity:
+            let start = Date()
+            levitation = start
+            announce("悬浮咒")
+            Task {
+                try? await Task.sleep(for:.seconds(3))
+                if levitation == start { levitation = nil }
+            }
+        case .triangle: sky = sky.next
+        case .circle: circleCount += 1
+        case .star:
+            announce("召唤流星雨")
+            let start = Date()
+            shower = start
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                if shower == start { shower = nil }
+            }
+        }
+    }
+
     private func artwork(width w: CGFloat, height h: CGFloat, onTodoBook: @escaping () -> Void) -> some View {
-        ZStack(alignment: .topLeading) {
-            Image(nsImage: image).resizable().interpolation(.high).frame(width: w, height: h).accessibilityHidden(true)
-            RoomHotspot(title: "我的书架", subtitle: "点击选择文件，也可以拖入书架", hints: store.data.settings.hints) {
-                actions.open(.files)
-                actions.chooseFiles?()
+        let size = CGSize(width:w,height:h)
+        let aimed = draggedBook.map { ShelfLayout.isFire($0.position, artwork:size) } ?? false
+        return ZStack(alignment: .topLeading) {
+            RoomBackdrop(image:image).frame(width: w, height: h).accessibilityHidden(true)
+                .contextMenu {
+                    if desktop {
+                        Button("粘贴到桌面", systemImage: "doc.on.clipboard") {
+                            desktopFiles.paste(DesktopPaste.files(from: .general), store: store)
+                        }
+                    }
+                }
+            RoomObjects(image: image, hints: store.data.settings.hints, circleCount: circleCount, sky: $sky, shower: shower, announce: announce)
+                .frame(width: 1264, height: 840)
+                .scaleEffect(w / 1264)
+                .position(x: w / 2, y: h / 2)
+            if let thunder {
+                ThunderLight().id(thunder).scaleEffect(w/1264).position(x:w/2,y:h/2)
+                    .allowsHitTesting(false).zIndex(11)
+                    .task {
+                        try? await Task.sleep(for:.seconds(1.5))
+                        if self.thunder == thunder { self.thunder = nil }
+                    }
             }
-                .frame(width: w*0.263, height: h*0.57).position(x: w*0.265, y: h*0.385)
-            ForEach(placedBooks, id: \.file.id) { item in
-                BookSpine(file: item.file, size: CGSize(width: item.slot.w*w, height: item.slot.h*h)) { store.open(item.file) }
-                    .contextMenu { fileMenu(item.file) }
-                    .onDrag { NSItemProvider(contentsOf: store.url(for: item.file)) ?? NSItemProvider() }
-                    .position(x: (item.slot.x+item.slot.w/2)*w, y: (item.slot.y+item.slot.h/2)*h)
+            if aimed || actions.overFire || burnedAt != nil {
+                HearthMagic(start: (aimed || actions.overFire) ? nil : burnedAt)
+                    .frame(width:250,height:250).scaleEffect(w/1264)
+                    .position(x:w*1080/1264,y:h*478/840).allowsHitTesting(false)
             }
-            PaperView(store: store, actions: actions, scale: w/1440, onOpenBook: onTodoBook)
-                .frame(width: w*0.160, height: h*0.151).rotationEffect(.degrees(-3)).position(x: w*0.801, y: h*0.237)
-            RoomHotspot(title: "翻转沙漏", subtitle: "给眼前的事，一段专注的时间", hints: store.data.settings.hints) { actions.open(.focus) }
-                .frame(width: w*0.072, height: h*0.214).position(x: w*0.352, y: h*0.661)
-            RoomHotspot(title: "专注手记", subtitle: "每一段投入，都有迹可循", hints: store.data.settings.hints) { actions.open(.records) }
-                .frame(width: w*0.23, height: h*0.067).position(x: w*0.510, y: h*0.752)
-            RoomHotspot(title: "播放魔法纯音乐", subtitle: music.isPlaying ? "正在播放 · 再点一次暂停" : "点击竖琴开始播放", hints: store.data.settings.hints) { music.toggle() }
-                .frame(width: w*0.13, height: h*0.32).position(x: w*0.905, y: h*0.62)
-            if music.isPlaying {
-                Label("魔法纯音乐", systemImage: "music.note")
-                    .font(.system(size: max(11, 13*w/1440), design: .serif))
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .foregroundStyle(Color.cream)
-                    .background(Color.wood.opacity(0.88), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.gold.opacity(0.45)))
-                    .position(x: w*0.86, y: h*0.40)
+            if let targetShelf = actions.targetShelf, let tier = ShelfLayout.roomTiers.first(where: { $0.index == targetShelf }) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.gold.opacity(0.10))
+                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.gold.opacity(0.8), lineWidth: 1.5))
+                    .frame(width: w * 720 / 2528, height: h * 168 / 1680)
+                    .position(x: w * 720 / 2528, y: h * (tier.bottomY - 84) / 1680)
                     .allowsHitTesting(false)
             }
-            if let session = store.data.session {
-                RoomTimer(store: store, session: session).frame(width: 205).position(x: w*0.477, y: h*0.61)
+            if placedBooks.isEmpty {
+                ForEach(0..<3) { i in
+                    Image(systemName:"book.closed.fill").resizable().foregroundStyle(Color.gold)
+                        .frame(width:w*0.03,height:h*0.066)
+                        .modifier(Levitation(active:levitation != nil,distance:h*0.047))
+                        .opacity(levitation == nil ? 0 : 0.88)
+                        .animation(.easeInOut(duration:0.65),value:levitation != nil)
+                        .position(x:w*(0.19+CGFloat(i)*0.09),y:h*(i == 1 ? 0.36 : 0.46))
+                        .allowsHitTesting(false)
+                }
             }
-            if targeted {
-                Hint(title: "松手，让它成为一本书", subtitle: "保存副本，原文件保持原样")
-                    .position(x: w*0.28, y: h*0.32).allowsHitTesting(false)
+            ForEach(placedBooks, id: \.file.id) { item in
+                ShelfBookCover(file: item.file,
+                               size: CGSize(width: item.slot.width*w, height: item.slot.height*h),
+                               rotation: item.rotation) {
+                    store.open(item.file)
+                }
+                    .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .bottom)))
+                    .modifier(Levitation(active:levitation != nil, distance:h*(0.036+0.017*item.slot.x*5)))
+                    .contextMenu { fileMenu(item.file) }
+                    .highPriorityGesture(bookDrag(item.file, size: size))
+                    .offset(draggedBook?.id == item.file.id ? draggedBook?.delta ?? .zero : .zero)
+                    .zIndex(draggedBook?.id == item.file.id ? 10 : 0)
+                    .position(x: (item.slot.x+item.slot.width/2)*w,
+                              y: (item.slot.y+item.slot.height/2)*h)
+            }
+            ForEach(ShelfLayout.roomTiers, id: \.index) { tier in
+                let count = ShelfLayout.roomPageCount(files: store.data.files, shelf: tier.index)
+                if count > 1 {
+                    ShelfPageControl(page: (shelfPages[tier.index] ?? 0) % count,
+                                     pageCount: count,
+                                     scale: w / ShelfLayout.imageWidth,
+                                     onPrevious: { shelfPages[tier.index] = max(0, (shelfPages[tier.index] ?? 0) - 1) },
+                                     onNext: { shelfPages[tier.index] = ((shelfPages[tier.index] ?? 0) + 1) % count })
+                        .position(x: w * (1048 / ShelfLayout.imageWidth),
+                                  y: h * ((tier.bottomY - 25) / ShelfLayout.imageHeight))
+                }
+            }
+            Group {
+                PaperView(store: store, actions: actions, scale: w/1440, onOpenBook: onTodoBook)
+                    .frame(width: w*0.129, height: h*0.139)
+                    .rotationEffect(.degrees(-3)).position(x: w*1328/1536, y: h*255/1024)
+            }
+            if store.data.session == nil {
+                RoomHotspot(title: "开始 25 分钟专注", subtitle: "右键选择时长或待办", hints: store.data.settings.hints) {
+                    store.start(minutes: 25)
+                }
+                .frame(width: w*0.058, height: h*0.17)
+                .contextMenu {
+                    durations(task: nil)
+                    ForEach(store.orderedTasks.filter { !$0.isDone }) { task in
+                        Menu(task.title) { durations(task: task.id) }
+                    }
+                }
+                .position(x: w*0.509, y: h*0.661)
+            }
+            RoomHotspot(title:"观星镜", subtitle:"查看星座", hints:store.data.settings.hints) {
+                actions.enterRoom?()
+                page = .telescope
+            }
+            .frame(width:w*0.091,height:h*0.112).position(x:w*0.287,y:h*0.652)
+            RoomHotspot(title:"魔法手册", subtitle:"查看咒语与书房奇物", hints:store.data.settings.hints) {
+                actions.enterRoom?()
+                if store.data.settings.sound { SoundEffects.shared.playParchmentOpening() }
+                page = .manual
+            }
+                .frame(width: w*0.220, height: h*0.090).position(x: w*0.650, y: h*0.741)
+            RoomHotspot(title: music.isPlaying ? "暂停音乐" : "播放魔法纯音乐", subtitle: music.isPlaying ? "正在播放 · 再点一次暂停" : "点击竖琴开始播放", hints: store.data.settings.hints) { if !music.toggle() { store.message = "竖琴无法播放，请检查音频文件和输出设备。" } }
+                .frame(width: w*0.062, height: h*0.385).position(x: w*0.969, y: h*0.619)
+            if let session = store.data.session {
+                HourglassGlass(session: session)
+                    .frame(width: 224, height: 224)
+                    .scaleEffect(w / 2528)
+                    .position(x: w*782/1536, y: h*677/1024)
+                    .allowsHitTesting(false)
+                RoomHotspot(title: session.isPaused ? "继续专注" : "暂停专注", subtitle: session.title, hints: false) {
+                    store.pause()
+                }
+                .frame(width: w*0.058, height: h*0.17)
+                .position(x: w*0.509, y: h*0.661)
+                RoomTimer(store: store, session: session).position(x: w*0.509, y: h*0.785)
             }
         }
         .frame(width: w, height: h)
-        .onDrop(of: [UTType.fileURL.identifier, UTType.url.identifier, UTType.item.identifier], isTargeted: $targeted) { providers, location in
-            let y = location.y/h
-            let shelf: Int
-            if location.x >= w*0.10 && location.x <= w*0.43 {
-                shelf = y < 0.21 ? 0 : y < 0.32 ? 1 : y < 0.44 ? 2 : y < 0.55 ? 3 : 4
-            } else {
-                shelf = 1
-                store.message = "文件已收到，会放在书架第二层。"
+        .coordinateSpace(name: "roomArtwork")
+        .animation(.easeOut(duration: 0.35), value: store.data.files)
+        .onChange(of: store.data.files) { previous, current in
+            for file in current where !previous.contains(file) {
+                let tier = ShelfLayout.visibleTier(forLegacyShelf: file.shelf)
+                if let capacity = ShelfLayout.roomTiers.first(where: { $0.index == tier })?.slots.count,
+                   let index = current.filter({ ShelfLayout.visibleTier(forLegacyShelf: $0.shelf) == tier }).firstIndex(where: { $0.id == file.id }) {
+                    shelfPages[tier] = index / capacity
+                }
             }
-            Task { let urls = await DropFiles.urls(providers); await store.importFiles(urls, shelf: shelf) }
-            return true
         }
     }
-    private var placedBooks: [(file: LibraryFile, slot: ShelfSlot)] {
-        var used: [Int:Int] = [:], result: [(LibraryFile,ShelfSlot)] = []
-        for file in store.data.files {
-            let slots = ShelfSlot.all.filter { $0.shelf == file.shelf }, index = used[file.shelf, default: 0]
-            if index < slots.count { result.append((file, slots[index])) }
-            used[file.shelf] = index+1
+    private func bookDrag(_ file: LibraryFile, size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("roomArtwork"))
+            .updating($draggedBook) { value, state, _ in
+                state = (file.id, value.location, value.translation)
+            }
+            .onEnded { value in
+                guard !store.importing, actions.fireFiles.isEmpty else { return }
+                let p = value.location
+                if ShelfLayout.isFire(p, artwork: size) {
+                    offerToFire(file)
+                } else if let shelf = ShelfLayout.shelf(at: p.x / size.width, y: p.y / size.height),
+                          shelf != file.shelf {
+                    store.move(file, shelf: shelf)
+                }
+            }
+    }
+
+    private func offerToFire(_ file: LibraryFile) {
+        do {
+            let items = try store.hearthFiles([store.url(for: file)])
+            guard items.first?.bookID == file.id else { throw CocoaError(.fileNoSuchFile) }
+            actions.fireFiles = items
+        } catch { store.error = "无法读取书架文件 · " + file.name }
+    }
+
+    @ViewBuilder private func durations(task: UUID?) -> some View {
+        ForEach([25,45,60], id: \.self) { minutes in
+            Button("\(minutes) 分钟") { store.start(minutes: minutes, taskID: task) }
         }
-        return result
+        Menu("自定义时长") {
+            ForEach(0..<10, id: \.self) { group in
+                let first = group*12+1
+                Menu("\(first)–\(first+11) 分钟") {
+                    ForEach(first..<(first+12), id: \.self) { minutes in
+                        Button("\(minutes) 分钟") { store.start(minutes: minutes, taskID: task) }
+                    }
+                }
+            }
+        }
+    }
+    private var placedBooks: [ShelfBookPlacement] {
+        ShelfLayout.roomPlacements(files: store.data.files, pages: shelfPages)
     }
     @ViewBuilder private func fileMenu(_ file: LibraryFile) -> some View {
         Button("打开文件") { store.open(file) }
         Button("在 Finder 中显示") { store.reveal(file) }
         Button("为这本书写待办") { actions.open(.tasks, file: file.id) }
-        Menu("移动到书架") { ForEach(0..<5) { i in Button("第 \(i+1) 层") { store.move(file, shelf: i) } } }
+        Menu("移动到书架") { ForEach(0..<4) { i in Button("第 \(i+1) 层") { store.move(file, shelf: i) } } }
         Divider()
+        Button("移出书架并放回桌面", systemImage: "desktopcomputer") {
+            Task { await store.returnToDesktop(file, desktop: desktopFiles.directory) }
+        }.disabled(store.importing)
+        Button("送入壁炉…", systemImage: "flame") { offerToFire(file) }
+            .disabled(store.importing)
         Button("整理藏书…") { actions.open(.files) }
     }
-    private func completionBanner(_ record: FocusRecord) -> some View {
-        HStack(spacing: 15) {
-            Image(systemName: "checkmark.seal").font(.system(size: 28, weight: .light)).foregroundStyle(Color.gold)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("这一段专注，完成了。 \(record.elapsed.durationText)").font(.system(size: 14, design: .serif))
-                Text(record.title).font(.system(size: 11)).lineLimit(1).opacity(0.8)
+    private func owlPost(_ record: FocusRecord, size: CGSize, scale: CGFloat) -> some View {
+        var complete: (() -> Void)?
+        if let id = record.taskID, store.data.tasks.contains(where: { $0.id == id && !$0.isDone }) {
+            complete = {
+                store.toggleTask(id)
+                store.completion = nil
             }
-            if let id = record.taskID, store.data.tasks.contains(where: { $0.id == id && !$0.isDone }) {
-                Button("同时完成待办") { store.toggleTask(id); store.completion = nil }.buttonStyle(.bordered)
-            }
-            Button("查看手记") { actions.open(.records); store.completion = nil }.buttonStyle(.plain)
-            Button { store.completion = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("关闭提醒")
         }
-        .padding(18).background(Color.wood.opacity(0.97), in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.gold.opacity(0.45))).frame(maxWidth: 680)
-    }
-}
-struct Hint: View {
-    let title: String, subtitle: String
-    var body: some View {
-        VStack(spacing: 6) {
-            Text(title).font(.system(size: 14, design: .serif))
-            Text(subtitle).font(.system(size: 10)).foregroundStyle(Color.cream.opacity(0.8))
-        }.foregroundStyle(Color.cream).padding(.horizontal, 15).padding(.vertical, 12)
-            .background(Color.wood.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.gold.opacity(0.4)))
-            .fixedSize().allowsHitTesting(false)
+        return OwlPost(record: record,
+                       origin: CGPoint(x:size.width/2+8*scale, y:size.height/2-102*scale),
+                       destination: CGPoint(x:size.width/2,y:min(size.height*0.73,size.height-bottomInset-135)),
+                       paper: Self.todoBoard, complete: complete,
+                       records: { actions.open(.records); store.completion = nil },
+                       dismiss: { store.completion = nil })
     }
 }
 struct RoomHotspot: View {
@@ -205,9 +421,17 @@ struct RoomHotspot: View {
     @State private var hovered = false
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 10).fill(Color.gold.opacity(hovered ? 0.07 : 0.001))
-                .overlay { if hovered || hints { Hint(title: title, subtitle: subtitle) } }
-        }.buttonStyle(.plain).onHover { hovered = $0 }.accessibilityLabel(title).help(title)
+            Rectangle()
+                .fill(EllipticalGradient(colors: [Color.gold, .clear], center: .center,
+                                         startRadiusFraction: 0, endRadiusFraction: 0.5))
+                .opacity(hovered ? 0.22 : (hints ? 0.12 : 0.001))
+                .animation(.easeOut(duration: 0.18), value: hovered)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+        .accessibilityHint(subtitle)
     }
 }
 struct PaperView: View {
@@ -217,23 +441,25 @@ struct PaperView: View {
     var onOpenBook: () -> Void
     @State private var title = ""
     var body: some View {
+        let today = store.tasks(on: store.today)
+        let pending = today.filter { !$0.isDone }
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Button(action: onOpenBook) { Text("今日待办").font(.system(size: max(13, 17*scale), weight: .semibold, design: .serif)).tracking(2) }.buttonStyle(.plain)
                 Spacer()
-                Text("\(store.data.tasks.filter(\.isDone).count) / \(store.data.tasks.count)").font(.system(size: 10)).monospacedDigit()
+                Text("\(today.count - pending.count) / \(today.count)").font(.system(size: 10)).monospacedDigit()
             }
             Rectangle().fill(Color.ink.opacity(0.25)).frame(height: 0.5)
-            if store.data.tasks.isEmpty {
-                Text("今天，想从哪件小事开始？").font(.system(size: max(10, 12*scale), design: .serif)).padding(.top, 6)
+            if pending.isEmpty {
+                Text(today.isEmpty ? "今天，想从哪件小事开始？" : "✦ 今日待办已全部完成").font(.system(size: max(10, 12*scale), design: .serif)).padding(.top, 6)
             } else {
-                ForEach(Array(store.orderedTasks.prefix(3))) { task in
+                ForEach(Array(pending.prefix(3))) { task in
                     HStack(spacing: 6) {
                         Button { store.toggleTask(task.id) } label: { Image(systemName: task.isDone ? "checkmark.square" : "square") }
                             .buttonStyle(.plain).accessibilityLabel((task.isDone ? "恢复待办 " : "完成待办 ")+task.title)
-                        Text(task.title).strikethrough(task.isDone).lineLimit(1).opacity(task.isDone ? 0.65 : 1).help(task.title)
+                        Button(action: onOpenBook) { Text(task.title).strikethrough(task.isDone).lineLimit(1).opacity(task.isDone ? 0.65 : 1) }.buttonStyle(.plain).help(task.title)
                         Spacer(minLength: 0)
-                        if !task.isDone { Button { actions.open(.focus, task: task.id) } label: { Image(systemName: "hourglass") }.buttonStyle(.plain).help("专注于「\(task.title)」") }
+                        if !task.isDone && store.data.session == nil { Button { store.start(minutes: 25, taskID: task.id) } label: { Image(systemName: "hourglass") }.buttonStyle(.plain).help("专注于「\(task.title)」") }
                     }.font(.system(size: max(10, 12*scale), design: .serif)).frame(minHeight: 18*scale)
                 }
             }
@@ -243,199 +469,71 @@ struct PaperView: View {
                 Button(action: add) { Image(systemName: "plus") }.buttonStyle(.plain).help("添加待办").disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.font(.system(size: max(10, 11*scale), design: .serif))
             Rectangle().fill(Color.ink.opacity(0.3)).frame(height: 0.5)
-            HStack { Text("一件一件，慢慢完成。"); Spacer(minLength: 0); Button("打开羊皮纸 ↗", action: onOpenBook).buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
+            HStack { Text(pending.count > 3 ? "另有 \(pending.count - 3) 件" : "一件一件，慢慢完成。"); Spacer(minLength: 0); Button("打开羊皮纸 ↗", action: onOpenBook).buttonStyle(.plain) }.font(.system(size: max(9, 9*scale), design: .serif))
         }
         .padding(.horizontal, max(7, 10*scale)).padding(.vertical, max(8, 10*scale))
         .foregroundStyle(Color.ink).tint(Color.ink).environment(\.colorScheme, .light)
         .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: onOpenBook))
     }
-    private func add() { if store.addTask(title) { title = "" } }
+    private func add() { if store.addTask(title, on: store.today) { title = "" } }
 }
 
-struct TodoBookView: View {
-    @ObservedObject var store: StudyStore
-    var onClose: () -> Void
-    @State private var title = ""
-    @State private var opened = false
-    @FocusState private var inputFocused: Bool
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.black.opacity(0.40).ignoresSafeArea().onTapGesture(perform: onClose)
-                parchmentScroll
-                .padding(12)
-                .frame(width: min(980, geometry.size.width * 0.82), height: min(690, geometry.size.height * 0.78))
-                .scaleEffect(x: 1, y: opened ? 1 : 0.075, anchor: .top)
-                .rotation3DEffect(.degrees(opened ? 0 : -5), axis: (x: 1, y: 0, z: 0), anchor: .top)
-                .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
-        .onAppear {
-            SoundEffects.shared.playParchmentOpening()
-            withAnimation(.spring(response: 0.68, dampingFraction: 0.84).delay(0.05)) { opened = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { inputFocused = true }
-        }
-    }
-
-    private var parchmentScroll: some View {
-        ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                parchmentContent
-                parchmentRoll
-            }
-            parchmentRoll
-                .offset(y: -11)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(red: 0.88, green: 0.76, blue: 0.53))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.gold.opacity(0.7), lineWidth: 1.2))
-    }
-
-    private var parchmentContent: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("羊皮纸待办", systemImage: "scroll.fill")
-                    .font(.system(size: 18, weight: .semibold, design: .serif))
-                Spacer()
-                Button("卷起羊皮纸", action: onClose).buttonStyle(.plain)
-            }
-            .padding(.horizontal, 26).padding(.vertical, 20)
-
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 13) {
-                    Text("待办目录").font(.system(size: 21, weight: .semibold, design: .serif))
-                    Text("把今天要完成的事写在羊皮纸上。")
-                        .font(.system(size: 12, design: .serif)).opacity(0.72)
-                    Divider().overlay(Color.ink.opacity(0.25))
-                    if store.data.tasks.isEmpty {
-                        Text("这一页还没有字迹。")
-                            .font(.system(size: 14, design: .serif)).opacity(0.65).padding(.top, 22)
-                    } else {
-                        ForEach(store.orderedTasks) { task in
-                            HStack(spacing: 10) {
-                                Button { store.toggleTask(task.id) } label: {
-                                    Image(systemName: task.isDone ? "checkmark.square.fill" : "square")
-                                }.buttonStyle(.plain)
-                                Text(task.title).strikethrough(task.isDone).lineLimit(2)
-                                Spacer(minLength: 0)
-                            }
-                            .font(.system(size: 14, design: .serif))
-                            .foregroundStyle(task.isDone ? Color.ink.opacity(0.52) : Color.ink)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    Text("已完成 \(store.data.tasks.filter(\.isDone).count) / \(store.data.tasks.count)")
-                        .font(.system(size: 11, design: .serif)).opacity(0.62)
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                Rectangle().fill(Color.ink.opacity(0.28)).frame(width: 1)
-
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("写下新的任务").font(.system(size: 21, weight: .semibold, design: .serif))
-                    Text("用一句话记下它，按回车或点击羽毛笔。")
-                        .font(.system(size: 12, design: .serif)).opacity(0.72)
-                    ZStack(alignment: .topLeading) {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color(red: 0.96, green: 0.89, blue: 0.72).opacity(0.78))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ink.opacity(0.28)))
-                        TextField("在这里写下今天要完成的事…", text: $title, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 16, design: .serif))
-                            .foregroundStyle(Color.ink)
-                            .focused($inputFocused)
-                            .onSubmit(add)
-                            .padding(15)
-                    }.frame(height: 118)
-                    HStack {
-                        Spacer()
-                        Button(action: add) {
-                            Label("写入羊皮纸", systemImage: "pencil.tip")
-                                .font(.system(size: 13, weight: .semibold, design: .serif))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.34, green: 0.18, blue: 0.08))
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    Spacer(minLength: 0)
-                    Text("每一件小事，都会在这张羊皮纸上留下记录。")
-                        .font(.system(size: 12, design: .serif)).italic().opacity(0.72)
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .foregroundStyle(Color.ink)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0.92, green: 0.82, blue: 0.62),
-                    Color(red: 0.97, green: 0.89, blue: 0.72),
-                    Color(red: 0.88, green: 0.75, blue: 0.51)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-    }
-
-    private var parchmentRoll: some View {
-        RoundedRectangle(cornerRadius: 11)
-            .fill(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.30, green: 0.16, blue: 0.07),
-                        Color(red: 0.69, green: 0.45, blue: 0.20),
-                        Color(red: 0.39, green: 0.21, blue: 0.09)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .frame(height: 25)
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.gold.opacity(0.72), lineWidth: 1))
-            .padding(.horizontal, 14)
-            .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
-    }
-
-    private func add() {
-        if store.addTask(title) {
-            title = ""
-            inputFocused = true
-        }
-    }
-}
-
-struct BookSpine: View {
+struct ShelfBookCover: View {
     let file: LibraryFile, size: CGSize
+    let rotation: Double
     var action: () -> Void
     @State private var hovered = false
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(LinearGradient(colors: [color.opacity(0.65),color,color.opacity(0.8)],startPoint: .leading,endPoint: .trailing))
-                .frame(width: size.width,height: size.height)
-                .overlay {
-                    VStack { Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1); Spacer(); Rectangle().fill(Color.gold.opacity(0.55)).frame(height: 1) }.padding(.vertical,6)
+            ZStack(alignment: .bottom) {
+                if let cover = coverImage {
+                    Image(nsImage: cover)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: size.width, height: size.height)
+                        .offset(y: size.height * coverInset)
+                } else {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(LinearGradient(colors: [color.opacity(0.88), color, color.opacity(0.78)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: size.width, height: size.height)
                 }
-                .overlay {
-                    Text(file.name).font(.system(size: min(11,size.width*0.65),weight: .medium,design: .serif)).foregroundStyle(Color.cream)
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(width: max(16,size.height-19),height: max(10,size.width-2))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: size.width,height: size.height)
+                VStack(spacing: size.height * 0.04) {
+                    Text(file.fileExtension.uppercased())
+                        .font(.system(size: size.width * 0.095, weight: .medium, design: .serif))
+                        .tracking(size.width * 0.012)
+                        .lineLimit(1)
+                    Rectangle().frame(width: size.width * 0.22, height: 0.6)
+                    Text(title)
+                        .font(.system(size: size.width * 0.125, weight: .semibold, design: .serif))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 2))
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.gold.opacity(0.4),lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.65),radius: 2,x: 3,y: 3).offset(y: hovered ? -7 : 0)
-        }.buttonStyle(.plain).onHover { hovered = $0 }.help(file.name).accessibilityLabel("打开文件 \(file.name)")
+                .foregroundStyle(Color(red: 0.96, green: 0.80, blue: 0.52))
+                .shadow(color: .black, radius: 0.6, y: 0.6)
+                .frame(width: size.width * 0.60, height: size.height)
+                .offset(x: size.width * 0.052)
+            }
+            .frame(width: size.width, height: size.height)
+            .compositingGroup()
+            .saturation(0.68)
+            .brightness(hovered ? 0.04 : -0.055)
+            .shadow(color: .black.opacity(0.85), radius: size.width * 0.04, x: 2, y: 1)
+            .background(alignment: .bottom) {
+                Ellipse().fill(.black.opacity(0.85))
+                    .frame(width: size.width, height: size.height * 0.045)
+                    .blur(radius: 1)
+            }
+            .scaleEffect(hovered ? 1.045 : 1, anchor: .bottom)
+            .rotationEffect(.degrees(rotation), anchor: .bottom)
+            .animation(.easeOut(duration: 0.15), value: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("打开 \(file.name)")
+        .accessibilityLabel("打开文件 \(file.name)")
     }
     private var color: Color {
         switch file.fileExtension {
@@ -446,22 +544,108 @@ struct BookSpine: View {
         default: return Color(red: 0.21, green: 0.26, blue: 0.31)
         }
     }
+    private var coverName: String { file.shelfCoverName }
+    // Only five cover styles exist. Decode each once, at shelf resolution.
+    private static var covers: [String: NSImage] = [:]
+    private var coverImage: NSImage? {
+        if let cached = Self.covers[coverName] { return cached }
+        guard let url = RoomAssets.bundle.url(forResource: coverName, withExtension: "png", subdirectory: "Resources/BookCovers"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let cover = NSImage(cgImage: bitmap, size: .zero)
+        Self.covers[coverName] = cover
+        return cover
+    }
+    // Transparent margins differ between the source illustrations.
+    private var coverInset: CGFloat {
+        switch coverName {
+        case "red": return 0.015
+        case "crimson-cutout": return 0.085
+        default: return 0.045
+        }
+    }
+    private var title: String {
+        let stem = (file.name as NSString).deletingPathExtension
+        if stem.count > 12 && stem.allSatisfy({ $0.isHexDigit }) {
+            return String(stem.prefix(3)) + "…" + String(stem.suffix(3))
+        }
+        let words = stem.replacingOccurrences(of: #"^[^ ]+\.(com|org|net)_"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+            .split(separator: " ")
+        return words.map { word in
+            word.count > 8 && word.allSatisfy({ $0.isASCII }) ? String(word.prefix(6)) + "…" : String(word)
+        }.joined(separator: " ")
+    }
+}
+
+struct ShelfPageControl: View {
+    let page: Int
+    let pageCount: Int
+    let scale: CGFloat
+    var onPrevious: () -> Void
+    var onNext: () -> Void
+    var body: some View {
+        HStack(spacing: 1) {
+            Button(action: onPrevious) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: max(8, 11 * scale), weight: .semibold))
+                    .frame(width: max(18, 22 * scale), height: max(20, 23 * scale))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("上一页书架藏书")
+            Text("\(page + 1) / \(pageCount)")
+                .font(.system(size: max(8, 10 * scale), weight: .medium, design: .serif).monospacedDigit())
+                .foregroundStyle(Color.cream)
+                .fixedSize()
+            Button(action: onNext) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: max(8, 11 * scale), weight: .semibold))
+                    .frame(width: max(18, 22 * scale), height: max(20, 23 * scale))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("下一页书架藏书")
+        }
+        .padding(.horizontal, 4 * scale)
+        .background(Color.wood.opacity(0.92), in: RoundedRectangle(cornerRadius: 3))
+        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.gold.opacity(0.7), lineWidth: 0.7))
+        .foregroundStyle(Color.gold)
+        .shadow(color: .black.opacity(0.35), radius: 3, x: 1, y: 2)
+    }
 }
 struct RoomTimer: View {
     @ObservedObject var store: StudyStore
     let session: FocusSession
     @State private var confirmEnd = false
+    @State private var hovered = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack { Text(session.isPaused ? "沙漏已暂停" : "专注中").tracking(2); Spacer(); Image(systemName: session.isPaused ? "pause" : "hourglass") }.font(.system(size: 10)).foregroundStyle(Color.gold)
-            Text(session.remaining(at: store.now).timerText).font(.system(size: 34, weight: .light, design: .serif)).monospacedDigit()
-            Text(session.title).font(.system(size: 12)).lineLimit(1)
-            ProgressView(value: min(1,max(0,1-session.remaining(at: store.now)/session.planned))).tint(Color.gold)
-            HStack { Button(session.isPaused ? "继续" : "暂停") { store.pause() }; Spacer(); Button("提前结束") { confirmEnd = true } }.buttonStyle(.plain).font(.system(size: 11))
-        }.padding(16).foregroundStyle(Color.cream)
-            .background(Color.wood.opacity(0.96), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.gold.opacity(0.45)))
-            .shadow(color: .black.opacity(0.4), radius: 12, x: 3, y: 6)
+        let controls = hovered || session.isPaused
+        HStack(spacing: 6) {
+            Button { store.pause() } label: {
+                Image(systemName: session.isPaused ? "play.fill" : "pause.fill").frame(width: 24,height: 28)
+            }.accessibilityLabel(session.isPaused ? "继续" : "暂停").opacity(controls ? 1 : 0)
+            Text(min(session.planned, session.remaining(at: store.now)).timerText)
+                .font(.system(size: 21, weight: .semibold, design: .serif)).monospacedDigit()
+                .tracking(1.4)
+                .shadow(color: .orange.opacity(session.isPaused ? 0.25 : 0.9), radius: 4)
+                .shadow(color: .black, radius: 2, y: 1)
+                .foregroundStyle(Color.cream).accessibilityLabel(session.title + min(session.planned, session.remaining(at: store.now)).timerText)
+            Button { confirmEnd = true } label: {
+                Image(systemName: "stop.fill").frame(width: 24, height: 28)
+            }.accessibilityLabel("提前结束").opacity(controls ? 1 : 0)
+        }
+        .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(Color.gold)
+        .padding(.horizontal, 8).padding(.vertical, 2)
+        .background(Rectangle().fill(EllipticalGradient(colors: [.black.opacity(0.68), .clear], center: .center, startRadiusFraction: 0.13, endRadiusFraction: 0.5)).frame(height: 51).allowsHitTesting(false))
+        .contentShape(Rectangle())
+        .onHover { inside in withAnimation(.easeOut(duration: 0.16)) { hovered = inside } }
             .confirmationDialog("结束本次专注？", isPresented: $confirmEnd) {
                 Button("结束并留下记录") { _ = store.finish(early: true) }
                 Button("继续专注", role: .cancel) { }
@@ -472,28 +656,34 @@ enum DropFiles {
     static func urls(_ providers: [NSItemProvider]) async -> [URL] {
         var result: [URL] = []
         for provider in providers {
-            for type in [UTType.fileURL.identifier, UTType.url.identifier] where provider.hasItemConformingToTypeIdentifier(type) {
+            for type in [UTType.fileURL.identifier] where provider.hasItemConformingToTypeIdentifier(type) {
                 let item: NSSecureCoding? = await withCheckedContinuation { continuation in
                     provider.loadItem(forTypeIdentifier: type, options: nil) { value, _ in
-                        continuation.resume(returning: value as? NSSecureCoding)
+                        continuation.resume(returning: value)
                     }
                 }
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let value = item as? URL {
-                    url = value
-                } else if let value = item as? NSURL {
-                    url = value as URL
-                } else if let value = item as? NSString {
-                    url = URL(string: value as String)
-                } else {
-                    url = nil
+                if let url = fileURL(from: item), FileManager.default.fileExists(atPath: url.path) {
+                    result.append(url)
+                    break
                 }
-                if let url, url.isFileURL { result.append(url); break }
             }
         }
         return result
+    }
+
+    private static func fileURL(from item: NSSecureCoding?) -> URL? {
+        if let url = item as? URL, url.isFileURL { return url }
+        if let url = item as? NSURL, url.isFileURL { return url as URL }
+        if let data = item as? Data {
+            if let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL { return url }
+            if let path = String(data: data, encoding: .utf8) { return fileURL(from: path as NSString) }
+        }
+        if let value = item as? NSString {
+            let string = value as String
+            if let url = URL(string: string), url.isFileURL { return url }
+            if string.hasPrefix("/") { return URL(fileURLWithPath: string) }
+        }
+        return nil
     }
 }
 

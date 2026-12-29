@@ -12,6 +12,73 @@ import UniformTypeIdentifiers
     }
 }
 final class DesktopWindow: NSWindow {
+    let wandView = WandCursorView()
+    private let scene = NSView()
+    private var hosting: RoomHostingView?
+
+    func install(_ root: RoomView) {
+        if let hosting {
+            hosting.rootView = root
+            wandView.refreshCursorUnderPointer()
+            return
+        }
+        scene.frame = contentView?.bounds ?? contentLayoutRect
+        scene.wantsLayer = true
+        let host = RoomHostingView(rootView: root)
+        hosting = host
+        root.actions.wand = wandView
+        wandView.enabled = root.store.data.settings.wand
+        for view in [host as NSView, wandView] {
+            view.frame = scene.bounds
+            view.autoresizingMask = [.width, .height]
+            view.wantsLayer = true
+            scene.addSubview(view)
+        }
+        contentView = scene
+    }
+
+    private func pasteDesktopFiles() -> Bool {
+        guard !(firstResponder is NSText), let root = hosting?.rootView,
+              root.actions.fireFiles.isEmpty, let paste = root.actions.pasteFiles else { return false }
+        let urls = DesktopPaste.files(from: .general)
+        guard !urls.isEmpty else { return false }
+        paste(urls)
+        return true
+    }
+
+    @objc func paste(_ sender: Any?) { _ = pasteDesktopFiles() }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "v", pasteDesktopFiles() { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type),
+           wandView.handleStroke(event) == true { return }
+        if event.type == .leftMouseDown {
+            wandView.cast(at: event.locationInWindow)
+        }
+        if event.type == .leftMouseDragged || event.type == .rightMouseDown {
+            wandView.releaseWand()
+        }
+        if event.type == .cursorUpdate, wandView.applyCursor(at: event.locationInWindow) == true {
+            return
+        }
+        super.sendEvent(event)
+        if event.type == .mouseMoved && isKeyWindow {
+            wandView.applyCursor(at: event.locationInWindow, moving: true)
+        } else if event.type == .leftMouseUp || event.type == .rightMouseUp {
+            wandView.refreshCursorUnderPointer()
+        }
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        wandView.refreshCursorUnderPointer()
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
@@ -25,10 +92,10 @@ final class DesktopWindow: NSWindow {
     private var cancellables = Set<AnyCancellable>()
     private var preview = false
     private var snapshot: String?
-    private var alertVisible = false
+    private var isTerminating = false
     // Sit just above Finder's desktop icon layer so the room remains interactive
     // for clicks and file drags, while ordinary application windows stay above it.
-    private var desktopLevel: NSWindow.Level { .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow))) }
+    private var desktopLevel: NSWindow.Level { .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1) }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = ProcessInfo.processInfo.arguments
         preview = arguments.contains("--preview")
@@ -36,12 +103,20 @@ final class DesktopWindow: NSWindow {
         snapshot = value("--snapshot")
         var directory = value("--data-dir").map { URL(fileURLWithPath: $0, isDirectory: true) }
         if snapshot != nil && directory == nil { directory = FileManager.default.temporaryDirectory.appendingPathComponent("MagicStudy-Snapshot-\(UUID().uuidString)") }
-        NSApp.setActivationPolicy(preview ? .regular : .accessory)
+        if directory == nil, snapshot == nil {
+            let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.yannis.magicstudy")
+                .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if let other {
+                other.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+        NSApp.setActivationPolicy(.regular)
         store = StudyStore(directory: directory)
         actions.showWorkspace = { [weak self] in self?.showWorkspace() }
         actions.enterRoom = { [weak self] in self?.enterRoom() }
         actions.leaveRoom = { [weak self] in self?.returnDesktop() }
-        actions.chooseFiles = { [weak self] in self?.chooseFiles() }
         actions.exportRecords = { [weak self] in self?.exportRecords() }
         installMainMenu()
         makeRoom()
@@ -52,10 +127,9 @@ final class DesktopWindow: NSWindow {
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         store.$completion.compactMap { $0 }.sink { [weak self] _ in if self?.store.data.settings.sound == true { NSSound.beep() } }.store(in: &cancellables)
-        store.$error.compactMap { $0 }.sink { [weak self] text in DispatchQueue.main.async { self?.showError(text) } }.store(in: &cancellables)
         store.tick()
         if preview { room.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-        else { room.orderBack(nil) }
+        else { enterRoom() }
         if arguments.contains("--workspace") { showWorkspace() }
     }
     private func makeRoom() {
@@ -75,8 +149,8 @@ final class DesktopWindow: NSWindow {
     private func setRoomContent(screen: NSScreen, testing: Bool) {
         let top = testing ? CGFloat(0) : max(0,screen.frame.maxY-screen.visibleFrame.maxY)
         let bottom = testing ? CGFloat(8) : max(12,screen.visibleFrame.minY-screen.frame.minY)
-        let root = RoomView(store: store,actions: actions,desktop: !preview,topInset: top,bottomInset: bottom)
-        room.contentView = NSHostingView(rootView: root)
+        let root = RoomView(store: store,actions: actions,desktop: !preview || ProcessInfo.processInfo.arguments.contains("--desktop-dir"),topInset: top,bottomInset: bottom)
+        (room as? DesktopWindow)?.install(root)
     }
     private func showWorkspace() {
         lowerRoom()
@@ -84,7 +158,7 @@ final class DesktopWindow: NSWindow {
             let window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 960,height: 700), styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             window.title = "magic-room"; window.identifier = .init("MagicStudyWorkspace")
             window.titlebarAppearsTransparent = true; window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: .darkAqua); window.minSize = NSSize(width: 820,height: 600)
+            window.appearance = NSAppearance(named: .darkAqua); window.minSize = NSSize(width: 820,height: 600); window.delegate = self
             window.contentView = NSHostingView(rootView: WorkspaceView(store: store,actions: actions)); window.center()
             workspace = window
         }
@@ -94,10 +168,14 @@ final class DesktopWindow: NSWindow {
         workspace?.orderOut(nil)
         if !preview { room.level = .normal; actions.editingDesktop = true }
         room.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        if let view = room.contentView { room.invalidateCursorRects(for: view) }
+        (room as? DesktopWindow)?.wandView.refreshCursorUnderPointer()
     }
     private func lowerRoom() {
-        if !preview { actions.editingDesktop = false; room.level = desktopLevel; room.orderBack(nil) }
+        if !preview {
+            actions.editingDesktop = false
+            room.level = desktopLevel
+            room.orderFrontRegardless()
+        }
     }
     @objc private func returnDesktop() {
         lowerRoom()
@@ -106,25 +184,23 @@ final class DesktopWindow: NSWindow {
     func windowDidResignKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === room, actions.editingDesktop else { return }; lowerRoom()
     }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !preview, snapshot == nil, workspace?.isVisible != true, !room.isKeyWindow else { return }
+        enterRoom()
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === room && preview { NSApp.terminate(nil) }; return sender !== room || preview }
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === workspace, !preview, !isTerminating else { return }
+        enterRoom()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { enterRoom(); return true }
-    func applicationWillTerminate(_ notification: Notification) { timer?.invalidate() }
+    func applicationWillTerminate(_ notification: Notification) { isTerminating = true; timer?.invalidate(); (room as? DesktopWindow)?.wandView.stopTracking() }
     @objc private func screenChanged() {
         guard !preview, let screen = NSScreen.main else { return }
         room.setFrame(screen.frame,display: true); setRoomContent(screen: screen,testing: false)
     }
     @objc private func woke() { store.tick() }
-    @objc private func chooseFiles() {
-        let panel = NSOpenPanel(); panel.title = "让文件成为一本书"; panel.prompt = "收入书架"
-        panel.message = "保存独立副本，原文件保持不变。"; panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
-        NSApp.activate(ignoringOtherApps: true)
-        if let workspace, workspace.isVisible {
-            panel.beginSheetModal(for: workspace) { [weak self] response in guard response == .OK else { return }; Task { @MainActor in await self?.store.importFiles(panel.urls) } }
-        } else {
-            panel.begin { [weak self] response in guard response == .OK else { return }; Task { @MainActor in await self?.store.importFiles(panel.urls) } }
-        }
-    }
     @objc private func exportRecords() {
         let panel = NSSavePanel(); panel.title = "导出专注手记"; panel.nameFieldStringValue = "magic-room-专注手记.json"; panel.allowedContentTypes = [.json]
         if let workspace,workspace.isVisible {
@@ -143,15 +219,15 @@ final class DesktopWindow: NSWindow {
         let title = NSMenuItem(title: "magic-room",action: nil,keyEquivalent: ""); title.isEnabled = false; menu.addItem(title)
         if let session = store.data.session { let row = NSMenuItem(title: "\(session.isPaused ? "已暂停" : "专注中") · \(session.remaining().timerText) · \(session.title)",action: nil,keyEquivalent: ""); row.isEnabled = false; menu.addItem(row) }
         menu.addItem(.separator()); add("进入书房",#selector(enterRoom),"0",menu); add("回到桌面",#selector(returnDesktop),"",menu)
-        menu.addItem(.separator()); add("文件入架…",#selector(menuImport),"o",menu); add("羊皮纸待办…",#selector(menuTasks),"1",menu)
-        add("沙漏专注…",#selector(menuFocus),"2",menu); add("专注手记…",#selector(menuRecords),"3",menu)
+        menu.addItem(.separator()); add("拖入文件到书架",#selector(menuImport),"o",menu); add("羊皮纸待办…",#selector(menuTasks),"1",menu)
+        add(store.data.session == nil ? "开始 25 分钟专注" : "查看沙漏",#selector(menuFocus),"2",menu); add("专注手记…",#selector(menuRecords),"3",menu)
         menu.addItem(.separator()); add("书房设置…",#selector(menuSettings),",",menu); add("退出magic-room",#selector(quit),"q",menu)
     }
     private func add(_ title: String,_ selector: Selector,_ key: String,_ menu: NSMenu) { let item = NSMenuItem(title: title,action: selector,keyEquivalent: key); item.target = self; menu.addItem(item) }
     private func updateStatus() { status?.button?.title = store.data.session.map { " "+$0.remaining(at: store.now).timerText } ?? "" }
-    @objc private func menuImport() { actions.open(.files); chooseFiles() }
+    @objc private func menuImport() { enterRoom() }
     @objc private func menuTasks() { actions.open(.tasks) }
-    @objc private func menuFocus() { actions.open(.focus) }
+    @objc private func menuFocus() { enterRoom(); if store.data.session == nil { store.start(minutes: 25) } }
     @objc private func menuRecords() { actions.open(.records) }
     @objc private func menuSettings() { actions.open(.settings) }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -163,13 +239,6 @@ final class DesktopWindow: NSWindow {
             editMenu.addItem(NSMenuItem(title: title,action: NSSelectorFromString(selector),keyEquivalent: key))
         }
         menu.addItem(edit); NSApp.mainMenu = menu
-    }
-    private func showError(_ text: String) {
-        guard !alertVisible else { return }; alertVisible = true
-        let alert = NSAlert(); alert.messageText = "书房提示"; alert.informativeText = text; alert.addButton(withTitle: "知道了"); alert.alertStyle = .warning
-        let window = workspace?.isVisible == true ? workspace : (room.isKeyWindow ? room : nil)
-        if let window { alert.beginSheetModal(for: window) { [weak self] _ in self?.store.error = nil; self?.alertVisible = false } }
-        else { NSApp.activate(ignoringOtherApps: true); alert.runModal(); store.error = nil; alertVisible = false }
     }
     private func renderSnapshot(section: String?) {
         var window = room!

@@ -5,19 +5,19 @@ import SwiftUI
     @Published private(set) var isPlaying = false
     private var player: AVAudioPlayer?
 
-    func toggle() {
+    func toggle() -> Bool {
         if let player, player.isPlaying {
             player.pause()
             isPlaying = false
-            return
+            return true
         }
-        start()
+        return start()
     }
 
-    func start() {
+    func start() -> Bool {
         do {
             if player == nil {
-                guard let url = RoomAssets.bundle.url(forResource: "hedwigs-theme", withExtension: "mp3") else { return }
+                guard let url = RoomAssets.bundle.url(forResource: "hedwigs-theme", withExtension: "mp3", subdirectory: "Resources") else { return false }
                 let newPlayer = try AVAudioPlayer(contentsOf: url)
                 newPlayer.delegate = self
                 newPlayer.numberOfLoops = -1
@@ -25,10 +25,11 @@ import SwiftUI
                 newPlayer.prepareToPlay()
                 player = newPlayer
             }
-            player?.play()
-            isPlaying = true
+            isPlaying = player?.play() == true
+            return isPlaying
         } catch {
             isPlaying = false
+            return false
         }
     }
 

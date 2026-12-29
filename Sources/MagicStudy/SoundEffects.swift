@@ -5,8 +5,16 @@ import AVFoundation
 
     private var parchmentPlayer: AVAudioPlayer?
 
+    private var thunderPlayer: AVAudioPlayer?
+    func playThunder() {
+        guard let url = RoomAssets.bundle.url(forResource:"thunder", withExtension:"wav", subdirectory:"Resources") else { return }
+        thunderPlayer = try? AVAudioPlayer(contentsOf:url)
+        thunderPlayer?.volume = 0.58
+        thunderPlayer?.play()
+    }
+
     func playParchmentOpening() {
-        guard let url = RoomAssets.bundle.url(forResource: "parchment-unroll", withExtension: "wav") else { return }
+        guard let url = RoomAssets.bundle.url(forResource: "parchment-unroll", withExtension: "wav", subdirectory: "Resources") else { return }
         do {
             let player = try AVAudioPlayer(contentsOf: url)
             player.volume = 0.34

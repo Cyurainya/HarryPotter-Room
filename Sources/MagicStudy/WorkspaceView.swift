@@ -21,12 +21,12 @@ struct WorkspaceView: View {
                 switch actions.section {
                 case .files: LibraryView(store: store, actions: actions)
                 case .tasks: TodoListView(store: store, actions: actions)
-                case .focus: FocusView(store: store, actions: actions)
                 case .records: HistoryView(store: store, actions: actions)
                 case .settings: RoomSettingsView(store: store, actions: actions)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).navigationTitle(actions.section.rawValue)
-        }.tint(Color.gold).preferredColorScheme(.dark).frame(minWidth: 800, minHeight: 560)
+        }.safeAreaInset(edge: .bottom, spacing: 0) { InlineFileError(store: store) }
+            .tint(Color.gold).preferredColorScheme(.dark).frame(minWidth: 800, minHeight: 560)
     }
 }
 struct Heading: View {
@@ -50,12 +50,12 @@ struct LibraryView: View {
             HStack(alignment: .top) {
                 Heading(title: "我的书架", subtitle: "\(store.data.files.count) 本藏书 · 文件也有自己的位置。")
                 Spacer()
-                Button("文件入架", systemImage: "plus") { actions.chooseFiles?() }.buttonStyle(.borderedProminent).disabled(store.importing)
+                Button("回到书架拖入文件", systemImage: "books.vertical") { actions.enterRoom?() }.buttonStyle(.bordered)
             }
             TextField("查找书名…", text: $search).textFieldStyle(.roundedBorder).accessibilityLabel("搜索书架文件")
-            if store.importing { ProgressView("正在保存文件副本…").progressViewStyle(.linear) }
+            if store.importing { ProgressView("正在移动文件…").progressViewStyle(.linear) }
             if files.isEmpty {
-                ContentUnavailableView(search.isEmpty ? "书架等着你的第一本书" : "没有找到这本书", systemImage: "books.vertical", description: Text(search.isEmpty ? "拖入文件，或点击「文件入架」。" : "试试其他文件名。"))
+                ContentUnavailableView(search.isEmpty ? "书架等着你的第一本书" : "没有找到这本书", systemImage: "books.vertical", description: Text(search.isEmpty ? "将桌面或 Finder 中的文件直接拖到书架。" : "试试其他文件名。"))
             } else {
                 List(files) { file in
                     HStack(spacing: 13) {
@@ -65,29 +65,37 @@ struct LibraryView: View {
                                 Text(file.name).font(.system(size: 13)).lineLimit(1)
                                 Text("\(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file)) · 第 \(file.shelf+1) 层 · \(file.addedAt.formatted(.dateTime.month().day()))").font(.system(size: 10)).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("用默认应用打开书架副本")
+                        }.buttonStyle(.plain).help("用默认应用打开文件")
                         Menu {
                             Button("打开文件") { store.open(file) }
                             Button("在 Finder 中显示") { store.reveal(file) }
                             Button("为这本书写待办") { actions.open(.tasks, file: file.id) }
-                            Menu("移动到书架") { ForEach(0..<5) { i in Button("第 \(i+1) 层") { store.move(file, shelf: i) } } }
+                            Menu("移动到书架") { ForEach(0..<4) { i in Button("第 \(i+1) 层") { store.move(file, shelf: i) } } }
                             Divider()
                             Button("从书架移除…", role: .destructive) { removing = file }
                         } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).frame(width: 24).help("文件操作")
                     }.padding(.vertical, 7)
                 }.listStyle(.inset).scrollContentBackground(.hidden)
             }
-            Text("入架会保存独立副本，原文件保持不变。每层空位有限，更多藏书始终可在此列表中查找，也可移动到其他层。")
+            Text("拖入会将文件实际移动到本机书架目录。每本魔法书显示对应文件名，点击即可打开。更多藏书可在房间书架上翻页查看。")
                 .font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(4)
         }.padding(28)
         .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.gold, style: StrokeStyle(lineWidth: 2, dash: [7])).padding(12).allowsHitTesting(false) } }
-        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $targeted) { providers in
-            Task { let urls = await DropFiles.urls(providers); await store.importFiles(urls) }; return true
+        .onDrop(of: [UTType.fileURL.identifier, UTType.url.identifier, UTType.item.identifier], isTargeted: $targeted) { providers in
+            Task {
+                let urls = await DropFiles.urls(providers)
+                guard !urls.isEmpty else {
+                    store.error = "未能读取拖入的文件，文件仍在原处。请拖动文件本身。"
+                    return
+                }
+                await store.importFiles(urls)
+            }
+            return true
         }
         .confirmationDialog("从书架移除「\(removing?.name ?? "")」？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-            Button("将书架副本移到废纸篓", role: .destructive) { if let file = removing { store.remove(file) }; removing = nil }
+            Button("将文件移到废纸篓", role: .destructive) { if let file = removing { store.remove(file) }; removing = nil }
             Button("取消", role: .cancel) { removing = nil }
-        } message: { Text("原文件不受影响，关联的待办仍会保留。") }
+        } message: { Text("这会将实际文件移到废纸篓，关联的待办仍会保留。") }
     }
 }
 struct TodoListView: View {
@@ -127,7 +135,7 @@ struct TodoListView: View {
                                 Button { store.open(file) } label: { Label(file.name, systemImage: "paperclip").lineLimit(1) }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        if !task.isDone { Button("专注", systemImage: "hourglass") { actions.open(.focus, task: task.id) }.controlSize(.small) }
+                        if !task.isDone && store.data.session == nil { Button("专注 25 分钟", systemImage: "hourglass") { if store.start(minutes: 25, taskID: task.id) { actions.enterRoom?() } }.controlSize(.small) }
                         Menu {
                             Button("修改内容…") { editedTitle = task.title; editing = task }
                             Button(task.isDone ? "标为未完成" : "标为已完成") { store.toggleTask(task.id) }
@@ -154,46 +162,6 @@ struct TodoListView: View {
         } message: { Text("过去的专注记录仍会保留。") }
     }
     private func add() { if store.addTask(title, fileID: actions.fileID) { title = ""; actions.fileID = nil } }
-}
-struct FocusView: View {
-    @ObservedObject var store: StudyStore
-    @ObservedObject var actions: RoomActions
-    @State private var minutes = 25
-    @State private var confirmEnd = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 25) {
-            Heading(title: "翻转沙漏", subtitle: "接下来的时间，只做眼前这一件事。")
-            if let session = store.data.session {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text(session.isPaused ? "沙漏已暂停" : "专注中").font(.system(size: 12)).foregroundStyle(Color.gold)
-                    Text(session.remaining(at: store.now).timerText).font(.system(size: 64, weight: .light, design: .serif)).monospacedDigit()
-                    Text(session.title).font(.system(size: 19, design: .serif)).textSelection(.enabled)
-                    ProgressView(value: min(1,max(0,1-session.remaining(at: store.now)/session.planned))).tint(Color.gold)
-                    HStack(spacing: 14) {
-                        Button(session.isPaused ? "继续专注" : "暂停一下") { store.pause() }.buttonStyle(.borderedProminent)
-                        Button("提前结束…") { confirmEnd = true }; Spacer(); Button("回到书房") { actions.enterRoom?() }
-                    }
-                }.padding(.top, 15)
-                Text("切换应用、锁屏或睡眠期间，仍按实际时间计算。暂停后，时间会停在这里。").font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
-            } else {
-                Form {
-                    Picker("专注于", selection: $actions.taskID) {
-                        Text("自由专注").tag(nil as UUID?)
-                        ForEach(store.data.tasks.filter { !$0.isDone }) { task in Text(task.title).tag(task.id as UUID?) }
-                    }
-                    Picker("时长", selection: $minutes) { Text("25 分钟").tag(25); Text("45 分钟").tag(45); Text("60 分钟").tag(60) }.pickerStyle(.segmented)
-                    HStack { Text("自定义时长"); Spacer(); TextField("分钟", value: $minutes, format: .number).frame(width: 60).textFieldStyle(.roundedBorder).accessibilityLabel("专注分钟数"); Text("分钟"); Stepper("", value: $minutes, in: 1...120).labelsHidden() }
-                }.formStyle(.grouped).frame(height: 205)
-                Button("开始专注", systemImage: "hourglass") { if store.start(minutes: minutes, taskID: actions.taskID) { actions.enterRoom?() } }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-                Text("结束后自动写入手记，待办由你亲自勾选。退出应用后再次打开，会按原定结束时间补记。应用未运行时无法发出提醒。").font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
-            }
-            Spacer()
-        }.padding(30)
-        .confirmationDialog("结束本次专注？", isPresented: $confirmEnd) {
-            Button("结束并留下记录") { _ = store.finish(early: true); actions.section = .records }
-            Button("继续专注", role: .cancel) { }
-        } message: { Text("已投入的时间会保存到手记，待办保持原状态。") }
-    }
 }
 struct HistoryView: View {
     @ObservedObject var store: StudyStore
@@ -245,13 +213,13 @@ struct RoomSettingsView: View {
             Form {
                 Section("房间") {
                     Toggle("魔法棒鼠标", isOn: Binding(get: { store.data.settings.wand }, set: { value in store.settings { $0.wand = value } }))
-                    Text("仅在书房区域使用魔法棒，输入文字时保留系统光标。").font(.caption).foregroundStyle(.secondary)
+                    Text("按住 Option 拖动画圈切换烛光，画三角形切换窗景，画五角星召来流星雨，画闪电召雷，横画 ∞ 让书悬浮。点击桌上摊开的书查看魔法手册。").font(.caption).foregroundStyle(.secondary)
                     Toggle("显示互动位置", isOn: Binding(get: { store.data.settings.hints }, set: { value in store.settings { $0.hints = value } }))
                     Toggle("专注完成时播放系统提示音", isOn: Binding(get: { store.data.settings.sound }, set: { value in store.settings { $0.sound = value } }))
                 }
                 Section("本机数据") {
                     Button("在 Finder 中显示数据目录") { NSWorkspace.shared.open(store.directory) }
-                    Text("文件以独立副本保存。待办、计时状态与记录写入本机 JSON 文件，不上传。请保留原文件并备份重要记录。").font(.caption).foregroundStyle(.secondary)
+                    Text("拖入的文件实际移入本机书架目录。待办、计时状态与记录写入本机 JSON 文件，不上传。请备份重要文件和记录。").font(.caption).foregroundStyle(.secondary)
                     Button("导出待办与专注记录…") { actions.exportRecords?() }
                 }
                 Section("桌面使用") {
